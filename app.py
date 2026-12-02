@@ -1,3 +1,4 @@
+
 import os
 import hmac
 from functools import wraps
@@ -12,8 +13,7 @@ from flask import (
     redirect,
     url_for,
     session,
-    flash,
-    jsonify
+    flash
 )
 
 from werkzeug.security import (
@@ -22,21 +22,21 @@ from werkzeug.security import (
 )
 
 
-# =====================================
+# ==========================================
 # FLASK CONFIGURATION
-# =====================================
+# ==========================================
 
 app = Flask(__name__)
 
-app.secret_key = os.environ.get("SECRET_KEY")
+app.secret_key = os.environ.get(
+    "SECRET_KEY",
+    "development-secret-key-change-this"
+)
 
-if not app.secret_key:
-    raise RuntimeError("SECRET_KEY is missing!")
 
-
-# =====================================
+# ==========================================
 # DATABASE CONNECTION
-# =====================================
+# ==========================================
 
 def get_db():
 
@@ -54,15 +54,23 @@ def get_db():
         return psycopg.connect(
             database_url,
             row_factory=dict_row,
-            connect_timeout=15
+            connect_timeout=10
         )
 
-    raise RuntimeError("DATABASE_URL is missing!")
+    return psycopg.connect(
+        host=os.environ.get("DB_HOST", "localhost"),
+        port=os.environ.get("DB_PORT", "5432"),
+        dbname=os.environ.get("POSTGRES_DB", "university_f5do"),
+        user=os.environ.get("POSTGRES_USER", "university_admin"),
+        password=os.environ.get("POSTGRES_PASSWORD", ""),
+        row_factory=dict_row,
+        connect_timeout=10
+    )
 
 
-# =====================================
+# ==========================================
 # DATABASE INITIALIZATION
-# =====================================
+# ==========================================
 
 def init_db():
 
@@ -70,6 +78,7 @@ def init_db():
 
         with conn.cursor() as cur:
 
+            # Departments table
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS departments (
                     id_department SERIAL PRIMARY KEY,
@@ -78,6 +87,7 @@ def init_db():
                 )
             """)
 
+            # Announcements table
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS announcements (
                     id_announcement SERIAL PRIMARY KEY,
@@ -90,6 +100,7 @@ def init_db():
                 )
             """)
 
+            # Admin table
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS admin (
                     id_admin SERIAL PRIMARY KEY,
@@ -98,6 +109,7 @@ def init_db():
                 )
             """)
 
+            # Default departments
             departments_data = [
                 (
                     "Computer Science",
@@ -117,37 +129,36 @@ def init_db():
                 )
             ]
 
-            cur.executemany("""
+            cur.executemany(
+                """
                 INSERT INTO departments (name, description)
                 VALUES (%s, %s)
                 ON CONFLICT (name) DO NOTHING
-            """, departments_data)
-
-            admin_username = os.environ.get(
-                "ADMIN_USERNAME",
-                "admin"
+                """,
+                departments_data
             )
 
-            admin_password = os.environ.get("ADMIN_PASSWORD")
-
-            if not admin_password:
-                raise RuntimeError("ADMIN_PASSWORD is missing!")
+            # Default admin account
+            admin_username = os.environ.get("ADMIN_USERNAME", "admin")
+            admin_password = os.environ.get("ADMIN_PASSWORD", "admin")
 
             password_hash = generate_password_hash(admin_password)
 
-            cur.execute("""
+            cur.execute(
+                """
                 INSERT INTO admin (username, password_hash)
                 VALUES (%s, %s)
-                ON CONFLICT (username)
-                DO UPDATE SET password_hash = EXCLUDED.password_hash
-            """, (admin_username, password_hash))
+                ON CONFLICT (username) DO NOTHING
+                """,
+                (admin_username, password_hash)
+            )
 
     print("Database initialized successfully!")
 
 
-# =====================================
-# LOGIN REQUIRED
-# =====================================
+# ==========================================
+# LOGIN REQUIRED DECORATOR
+# ==========================================
 
 def login_required(function):
 
@@ -155,7 +166,9 @@ def login_required(function):
     def wrapper(*args, **kwargs):
 
         if not session.get("admin"):
+
             flash("Please log in first.", "warning")
+
             return redirect(url_for("login"))
 
         return function(*args, **kwargs)
@@ -163,9 +176,9 @@ def login_required(function):
     return wrapper
 
 
-# =====================================
+# ==========================================
 # FETCH ANNOUNCEMENTS
-# =====================================
+# ==========================================
 
 def fetch_announcements(cur, limit=None):
 
@@ -179,48 +192,55 @@ def fetch_announcements(cur, limit=None):
             a.department_id,
             d.name AS category
 
-        FROM announcements a
+        FROM announcements AS a
 
-        LEFT JOIN departments d
+        LEFT JOIN departments AS d
         ON d.id_department = a.department_id
 
-        ORDER BY a.created_at DESC NULLS LAST,
-                 a.id_announcement DESC
+        ORDER BY
+            a.created_at DESC NULLS LAST,
+            a.id_announcement DESC
     """
 
     if limit is not None:
+
         cur.execute(sql + " LIMIT %s", (limit,))
+
     else:
+
         cur.execute(sql)
 
     return cur.fetchall()
 
 
-# =====================================
-# HOME
-# =====================================
+# ==========================================
+# HOME PAGE
+# ==========================================
 
 @app.route("/")
 def home():
 
     with get_db() as conn:
+
         with conn.cursor() as cur:
-            announcements_data = fetch_announcements(cur, 3)
+
+            announcements = fetch_announcements(cur, 3)
 
     return render_template(
         "index.html",
-        announcements=announcements_data
+        announcements=announcements
     )
 
 
-# =====================================
+# ==========================================
 # DEPARTMENTS
-# =====================================
+# ==========================================
 
 @app.route("/departments")
 def departments():
 
     with get_db() as conn:
+
         with conn.cursor() as cur:
 
             cur.execute("""
@@ -237,15 +257,17 @@ def departments():
     )
 
 
-# =====================================
-# ANNOUNCEMENTS
-# =====================================
+# ==========================================
+# ALL ANNOUNCEMENTS
+# ==========================================
 
 @app.route("/announcements")
 def announcements():
 
     with get_db() as conn:
+
         with conn.cursor() as cur:
+
             announcements_data = fetch_announcements(cur)
 
     return render_template(
@@ -254,26 +276,35 @@ def announcements():
     )
 
 
-# =====================================
-# LOGIN
-# =====================================
+# ==========================================
+# ADMIN LOGIN
+# ==========================================
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
 
     if request.method == "POST":
 
-        username = request.form.get("username", "").strip()
-        password = request.form.get("password", "")
+        username = request.form.get(
+            "username", ""
+        ).strip()
+
+        password = request.form.get(
+            "password", ""
+        )
 
         with get_db() as conn:
+
             with conn.cursor() as cur:
 
-                cur.execute("""
+                cur.execute(
+                    """
                     SELECT password_hash
                     FROM admin
                     WHERE username = %s
-                """, (username,))
+                    """,
+                    (username,)
+                )
 
                 admin_user = cur.fetchone()
 
@@ -284,14 +315,19 @@ def login():
             stored_password = admin_user["password_hash"]
 
             try:
+
                 valid_password = check_password_hash(
                     stored_password,
                     password
                 )
+
             except (ValueError, TypeError):
+
                 valid_password = False
 
+            # Support old plain-text admin password
             if not valid_password:
+
                 valid_password = hmac.compare_digest(
                     str(stored_password),
                     password
@@ -300,27 +336,35 @@ def login():
         if admin_user and valid_password:
 
             session.clear()
+
             session["admin"] = True
             session["admin_username"] = username
 
-            flash("Welcome, Administrator!", "success")
+            flash(
+                "Welcome, Administrator!",
+                "success"
+            )
 
             return redirect(url_for("admin"))
 
-        flash("Invalid username or password.", "danger")
+        flash(
+            "Invalid username or password.",
+            "danger"
+        )
 
     return render_template("login.html")
 
 
-# =====================================
+# ==========================================
 # ADMIN DASHBOARD
-# =====================================
+# ==========================================
 
 @app.route("/admin")
 @login_required
 def admin():
 
     with get_db() as conn:
+
         with conn.cursor() as cur:
 
             announcements_data = fetch_announcements(cur)
@@ -340,97 +384,177 @@ def admin():
     )
 
 
-# =====================================
+# ==========================================
 # ADD ANNOUNCEMENT
-# =====================================
+# ==========================================
 
 @app.route("/add_announcement", methods=["POST"])
 @login_required
 def add_announcement():
 
-    title = request.form.get("title", "").strip()
-    content = request.form.get("content", "").strip()
+    title = request.form.get(
+        "title", ""
+    ).strip()
 
-    department_id = request.form.get("department_id") or None
+    content = request.form.get(
+        "content", ""
+    ).strip()
+
+    department_id = request.form.get(
+        "department_id"
+    ) or None
 
     if not title or not content:
-        flash("Title and content are required.", "danger")
+
+        flash(
+            "Title and content are required.",
+            "danger"
+        )
+
         return redirect(url_for("admin"))
 
     try:
-        department_id = int(department_id) if department_id else None
+
+        department_id = (
+            int(department_id)
+            if department_id
+            else None
+        )
+
     except ValueError:
+
         flash("Invalid department.", "danger")
+
         return redirect(url_for("admin"))
 
     with get_db() as conn:
+
         with conn.cursor() as cur:
 
-            cur.execute("""
+            cur.execute(
+                """
                 INSERT INTO announcements
                 (title, content, department_id)
-                VALUES (%s, %s, %s)
-            """, (title, content, department_id))
 
-    flash("Announcement added successfully!", "success")
+                VALUES (%s, %s, %s)
+                """,
+                (title, content, department_id)
+            )
+
+    flash(
+        "Announcement added successfully!",
+        "success"
+    )
 
     return redirect(url_for("admin"))
 
 
-# =====================================
+# ==========================================
 # EDIT ANNOUNCEMENT
-# =====================================
+# ==========================================
 
-@app.route("/edit_announcement/<int:id>", methods=["GET", "POST"])
+@app.route(
+    "/edit_announcement/<int:id>",
+    methods=["GET", "POST"]
+)
 @login_required
 def edit_announcement(id):
 
-    if request.method == "POST":
-
-        title = request.form.get("title", "").strip()
-        content = request.form.get("content", "").strip()
-
-        department_id = request.form.get("department_id") or None
-
-        if not title or not content:
-            flash("Title and content are required.", "danger")
-            return redirect(url_for("admin"))
-
-        try:
-            department_id = int(department_id) if department_id else None
-        except ValueError:
-            flash("Invalid department.", "danger")
-            return redirect(url_for("admin"))
-
-        with get_db() as conn:
-            with conn.cursor() as cur:
-
-                cur.execute("""
-                    UPDATE announcements
-                    SET title = %s,
-                        content = %s,
-                        department_id = %s
-                    WHERE id_announcement = %s
-                """, (title, content, department_id, id))
-
-                if cur.rowcount == 0:
-                    flash("Announcement not found.", "danger")
-                else:
-                    flash("Announcement updated successfully!", "success")
-
-        return redirect(url_for("admin"))
-
     with get_db() as conn:
+
         with conn.cursor() as cur:
 
-            cur.execute("""
-                SELECT a.*, a.id_announcement AS id,
-                       d.name AS category
+            if request.method == "POST":
+
+                title = request.form.get(
+                    "title", ""
+                ).strip()
+
+                content = request.form.get(
+                    "content", ""
+                ).strip()
+
+                department_id = request.form.get(
+                    "department_id"
+                ) or None
+
+                if not title or not content:
+
+                    flash(
+                        "Title and content are required.",
+                        "danger"
+                    )
+
+                    return redirect(url_for("admin"))
+
+                try:
+
+                    department_id = (
+                        int(department_id)
+                        if department_id
+                        else None
+                    )
+
+                except ValueError:
+
+                    flash(
+                        "Invalid department.",
+                        "danger"
+                    )
+
+                    return redirect(url_for("admin"))
+
+                cur.execute(
+                    """
+                    UPDATE announcements
+
+                    SET
+                        title = %s,
+                        content = %s,
+                        department_id = %s
+
+                    WHERE id_announcement = %s
+                    """,
+                    (
+                        title,
+                        content,
+                        department_id,
+                        id
+                    )
+                )
+
+                if cur.rowcount == 0:
+
+                    flash(
+                        "Announcement not found.",
+                        "danger"
+                    )
+
+                else:
+
+                    flash(
+                        "Announcement updated successfully!",
+                        "success"
+                    )
+
+                return redirect(url_for("admin"))
+
+            cur.execute(
+                """
+                SELECT
+                    a.id_announcement AS id,
+                    a.*,
+                    d.name AS category
+
                 FROM announcements a
+
                 LEFT JOIN departments d
                 ON d.id_department = a.department_id
+
                 WHERE a.id_announcement = %s
-            """, (id,))
+                """,
+                (id,)
+            )
 
             announcement = cur.fetchone()
 
@@ -443,7 +567,12 @@ def edit_announcement(id):
             departments_data = cur.fetchall()
 
     if announcement is None:
-        flash("Announcement not found.", "danger")
+
+        flash(
+            "Announcement not found.",
+            "danger"
+        )
+
         return redirect(url_for("admin"))
 
     return render_template(
@@ -453,33 +582,40 @@ def edit_announcement(id):
     )
 
 
-# =====================================
+# ==========================================
 # DELETE ANNOUNCEMENT
-# =====================================
+# ==========================================
 
-@app.route("/delete_announcement/<int:id>", methods=["POST"])
+@app.route(
+    "/delete_announcement/<int:id>",
+    methods=["POST"]
+)
 @login_required
 def delete_announcement(id):
 
     with get_db() as conn:
+
         with conn.cursor() as cur:
 
-            cur.execute("""
+            cur.execute(
+                """
                 DELETE FROM announcements
                 WHERE id_announcement = %s
-            """, (id,))
+                """,
+                (id,)
+            )
 
-            if cur.rowcount == 0:
-                flash("Announcement not found.", "danger")
-            else:
-                flash("Announcement deleted successfully!", "success")
+    flash(
+        "Announcement deleted successfully!",
+        "success"
+    )
 
     return redirect(url_for("admin"))
 
 
-# =====================================
+# ==========================================
 # LOGOUT
-# =====================================
+# ==========================================
 
 @app.route("/logout")
 @login_required
@@ -487,49 +623,25 @@ def logout():
 
     session.clear()
 
-    flash("You have logged out.", "info")
+    flash(
+        "You have logged out.",
+        "info"
+    )
 
     return redirect(url_for("home"))
 
 
-# =====================================
-# BACKEND HEALTH CHECK
-# =====================================
-
-@app.route("/health")
-def health():
-
-    try:
-        with get_db() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-
-        return jsonify({
-            "status": "success",
-            "backend": "running",
-            "database": "connected"
-        }), 200
-
-    except Exception:
-        app.logger.exception("Database health check failed")
-
-        return jsonify({
-            "status": "error",
-            "backend": "running",
-            "database": "disconnected"
-        }), 500
-
-
-# =====================================
-# INITIALIZE DATABASE
-# =====================================
+# ==========================================
+# DATABASE INITIALIZATION
+# IMPORTANT: Runs with Gunicorn on Render
+# ==========================================
 
 init_db()
 
 
-# =====================================
-# RUN APPLICATION
-# =====================================
+# ==========================================
+# LOCAL DEVELOPMENT
+# ==========================================
 
 if __name__ == "__main__":
 
